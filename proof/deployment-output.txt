@@ -1,0 +1,78 @@
+Output from my minikube cluster after deploying everything. Saved as proof the app runs.
+minikube on hyperv, node 172.27.97.243. kubectl client v1.36 / server v1.35.
+
+$ kubectl get all -n webapp
+NAME                          READY   STATUS    RESTARTS   AGE
+pod/postgres-0                1/1     Running   0          48s
+pod/webapp-6b7b7d854c-pqwnq   1/1     Running   0          46s
+pod/webapp-6b7b7d854c-rtfxr   1/1     Running   0          46s
+
+NAME                   TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+service/postgres-svc   ClusterIP   10.107.93.185   <none>        5432/TCP       47s
+service/webapp-svc     NodePort    10.105.213.77   <none>        80:30080/TCP   46s
+
+NAME                     READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/webapp   2/2     2            2           46s
+
+NAME                                DESIRED   CURRENT   READY   AGE
+replicaset.apps/webapp-6b7b7d854c   2         2         2       46s
+
+NAME                        READY   AGE
+statefulset.apps/postgres   1/1     48s
+
+NAME                                             REFERENCE           TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/webapp-hpa   Deployment/webapp   cpu: <unknown>/50%   2         5         2          43s
+
+$ kubectl get pvc -n webapp
+NAME                       STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+postgres-data-postgres-0   Bound    pvc-836fba94-0c5f-480c-a5fe-65a13e704eed   1Gi        RWO            standard       <unset>                 48s
+
+$ kubectl get configmap app-config -n webapp -o jsonpath='{.data}'
+{"APP_ENV":"production","DB_HOST":"postgres-svc","DB_NAME":"appdb","DB_PORT":"5432"}
+
+$ kubectl describe secret db-credentials -n webapp
+Name:         db-credentials
+Type:  Opaque
+POSTGRES_PASSWORD:  21 bytes
+POSTGRES_USER:      7 bytes
+
+# env vars actually injected into a webapp pod (configmap + secret)
+$ kubectl exec -n webapp webapp-6b7b7d854c-pqwnq -- env | grep -E 'DB_|APP_ENV|POSTGRES_USER' | sort
+APP_ENV=production
+DB_HOST=postgres-svc
+DB_NAME=appdb
+DB_PORT=5432
+POSTGRES_USER=appuser
+
+# is the web app actually serving over the service?
+$ curl -sI http://webapp-svc.webapp.svc.cluster.local | head -3
+HTTP/1.1 200 OK
+Server: nginx/1.29.1
+Date: Sun, 14 Jun 2026 14:04:47 GMT
+# also hit it from the windows host browser at http://172.27.97.243:30080 -> 200, screenshot in proof/
+
+# does the DB keep data if the pod dies? write a row, kill the pod, read it back
+$ kubectl exec -n webapp postgres-0 -- psql -U appuser -d appdb -c "CREATE TABLE IF NOT EXISTS t (id int); INSERT INTO t VALUES (99);"
+CREATE TABLE
+INSERT 0 1
+$ kubectl delete pod postgres-0 -n webapp
+pod "postgres-0" deleted from webapp namespace
+$ kubectl wait --for=condition=ready pod/postgres-0 -n webapp --timeout=120s
+pod/postgres-0 condition met
+$ kubectl exec -n webapp postgres-0 -- psql -U appuser -d appdb -c 'SELECT * FROM t;'
+ id 
+----
+ 99
+(1 row)
+
+
+# bonus stuff applied too
+$ kubectl get pdb,networkpolicy,hpa -n webapp
+NAME                                    MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+poddisruptionbudget.policy/webapp-pdb   1               N/A               1                     69s
+
+NAME                                                    POD-SELECTOR   AGE
+networkpolicy.networking.k8s.io/postgres-allow-webapp   app=postgres   68s
+
+NAME                                             REFERENCE           TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/webapp-hpa   Deployment/webapp   cpu: <unknown>/50%   2         5         2          67s
